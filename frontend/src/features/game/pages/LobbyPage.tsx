@@ -3,63 +3,26 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { ReactNode } from "react";
 
-import type { components } from "@/api/schema";
 import { createGameSession, getGameDetails, getGameDetailsAsViewer, joinGameSession, startGame, submitMove } from "@/features/game/api";
 import { GameBoard } from "@/features/game/components/GameBoard";
+import { suitIcons, teamColourStyles } from "@/features/game/lobby/constants";
+import type { BoardSpace, GameResponse, PlayingCard, Suit } from "@/features/game/lobby/types";
+import {
+  buildLobbyUrl,
+  formatCardValue,
+  formatUuid,
+  getPlayerColour,
+  getStatusPresentation,
+  isSameCard,
+  matchesPlayer,
+  normalizeMoveHistoryEntry,
+} from "@/features/game/lobby/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ModeToggle } from "@/components/mode-toggle";
 import { toCanonicalUuid, toShortUuid } from "@/lib/uuid";
 import { IconLink } from "@tabler/icons-react";
-
-const suitIcons = {
-  SPADES: "/suit-spade-fill-svgrepo-com.svg",
-  HEARTS: "/suit-heart-fill-svgrepo-com.svg",
-  DIAMONDS: "/suit-diamond-fill-svgrepo-com.svg",
-  CLUBS: "/suit-club-fill-svgrepo-com.svg",
-} as const;
-
-type Suit = keyof typeof suitIcons;
-type PlayingCard = {
-  suit?: Suit;
-  value?: number;
-  oneEyedJack?: boolean;
-  twoEyedJack?: boolean;
-};
-type BoardSpace = {
-  row: number;
-  col: number;
-  card?: PlayingCard;
-  colour?: "RED" | "BLUE" | "GREEN";
-  partOfSequence?: boolean;
-};
-
-function formatCardValue(value?: number): string {
-  if (value === 1) return "A";
-  if (value === 11) return "J";
-  if (value === 12) return "Q";
-  if (value === 13) return "K";
-  if (!value) return "-";
-  return String(value);
-}
-
-function formatUuid(value?: string): string {
-  if (!value) return "-";
-  return toShortUuid(value) ?? value;
-}
-
-function buildLobbyUrl(
-  gameUuid: string,
-  privatePlayerUuid?: string,
-): string {
-  const shortGameUuid = toShortUuid(gameUuid) ?? gameUuid;
-  if (privatePlayerUuid) {
-    const shortPrivatePlayerUuid = toShortUuid(privatePlayerUuid) ?? privatePlayerUuid;
-    return `/lobby/${shortGameUuid}/${shortPrivatePlayerUuid}`;
-  }
-  return `/lobby/${shortGameUuid}`;
-}
 
 function InfoRow({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -263,12 +226,6 @@ function PlayerHand({
   );
 }
 
-const teamColourStyles: Record<string, { bg: string; text: string; dot: string }> = {
-  RED: { bg: "bg-red-500/10", text: "text-red-500", dot: "bg-red-500" },
-  BLUE: { bg: "bg-blue-500/10", text: "text-blue-500", dot: "bg-blue-500" },
-  GREEN: { bg: "bg-green-500/10", text: "text-green-500", dot: "bg-green-500" },
-};
-
 function PlayerStatusRow({
   isViewer,
   isInProgress,
@@ -365,37 +322,6 @@ function LobbyActions({
   );
 }
 
-type GameResponse = components["schemas"]["GameResponse"];
-type MoveAction = components["schemas"]["MoveAction"];
-type MoveHistoryEntry = components["schemas"]["PairUUIDMoveAction"];
-type GameStatus = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
-
-function getStatusPresentation(status?: string): { label: string; className: string } {
-  const value = status as GameStatus | undefined;
-  switch (value) {
-    case "NOT_STARTED":
-      return {
-        label: "Waiting for players",
-        className: "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-      };
-    case "IN_PROGRESS":
-      return {
-        label: "In progress",
-        className: "border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400",
-      };
-    case "COMPLETED":
-      return {
-        label: "Completed",
-        className: "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400",
-      };
-    default:
-      return {
-        label: "Loading",
-        className: "border-border bg-muted text-muted-foreground",
-      };
-  }
-}
-
 function MoveCardBadge({ card }: { card?: PlayingCard }) {
   if (!card) {
     return (
@@ -420,28 +346,6 @@ function MoveCardBadge({ card }: { card?: PlayingCard }) {
       {specialLabel ? <span className="text-[10px] font-semibold text-purple-500">{specialLabel}</span> : null}
     </Badge>
   );
-}
-
-function normalizeMoveHistoryEntry(entry: MoveHistoryEntry): { playerUuid?: string; move?: MoveAction } {
-  // Some backends serialize move history as [{ "<playerUuid>": { row, column, card } }]
-  // instead of explicit key/value fields.
-  const dynamicEntry = entry as unknown as Record<string, unknown>;
-  const dynamicKeys = Object.keys(dynamicEntry).filter(
-    (key) => !["left", "right", "key", "value"].includes(key),
-  );
-  if (dynamicKeys.length > 0) {
-    const firstKey = dynamicKeys[0];
-    const maybeMove = dynamicEntry[firstKey] as MoveAction | undefined;
-    return {
-      playerUuid: firstKey,
-      move: maybeMove,
-    };
-  }
-
-  return {
-    playerUuid: entry.left ?? entry.key,
-    move: entry.right ?? entry.value,
-  };
 }
 
 function GameInfoSidebar({ data }: { data: GameResponse }) {
@@ -636,25 +540,6 @@ function GameCompleteOverlay({ data, onDismiss }: { data: GameResponse; onDismis
       </Card>
     </div>
   );
-}
-
-function matchesPlayer(value: string | undefined, publicUuid?: string, privateUuid?: string) {
-  return Boolean(value) && (value === publicUuid || value === privateUuid);
-}
-
-function getPlayerColour(
-  data: GameResponse | undefined,
-  userPublicUuid?: string,
-  privatePlayerUuid?: string,
-): "RED" | "BLUE" | "GREEN" | undefined {
-  if (!data?.playerTeams) return undefined;
-  if (privatePlayerUuid && data.playerTeams[privatePlayerUuid]) {
-    return data.playerTeams[privatePlayerUuid];
-  }
-  if (userPublicUuid && data.playerTeams[userPublicUuid]) {
-    return data.playerTeams[userPublicUuid];
-  }
-  return undefined;
 }
 
 export function LobbyPage() {
