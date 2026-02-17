@@ -5,6 +5,8 @@ import com.jamesdpeters.SequenceGame.game.exceptions.GameAlreadyStartedException
 import com.jamesdpeters.SequenceGame.game.exceptions.GameNotFoundException;
 import com.jamesdpeters.SequenceGame.game.exceptions.GameNotFullException;
 import com.jamesdpeters.SequenceGame.player.Player;
+import io.micrometer.observation.annotation.ObservationKeyValue;
+import io.micrometer.observation.annotation.Observed;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Service;
@@ -24,6 +26,7 @@ public class GameService {
 	 *
 	 * @return the newly created and saved game instance
 	 */
+	@Observed(name = "game.create-game")
 	public Game createGame(int maxPlayers) {
 		var game = new Game(maxPlayers);
 		return gameRepository.save(game);
@@ -46,6 +49,7 @@ public class GameService {
 	 *
 	 * @param game the game to be started; must not be null
 	 */
+	@Observed(name = "game.start-game")
 	public void startGame(@NonNull Game game) {
 		if (game.getStatus() != Game.Status.NOT_STARTED) {
 			throw new GameAlreadyStartedException(game.getUuid());
@@ -98,7 +102,8 @@ public class GameService {
 	 * @throws GameNotFoundException if no game exists with the given UUID
 	 * @throws GameAlreadyFullException if the game has already reached its maximum number of players
 	 */
-	public Player joinGame(UUID gameUuid, String playerName) {
+	@Observed(name = "game.join-game")
+	public Player joinGame(@ObservationKeyValue UUID gameUuid, String playerName) {
 		var game = gameRepository.findByUuid(gameUuid);
 		if (game == null) {
 			throw new GameNotFoundException(gameUuid);
@@ -114,6 +119,7 @@ public class GameService {
 		return player;
 	}
 
+	@Observed(name = "game.do-player-move")
 	public Game doPlayerMove(UUID gameUuid, UUID publicPlayerUuid, MoveAction moveAction) {
 		var game = gameRepository.findByUuid(gameUuid);
 		if (game == null) {
