@@ -2,23 +2,33 @@ package com.jamesdpeters.SequenceGame.game;
 
 import com.jamesdpeters.SequenceGame.game.exceptions.GameAlreadyFullException;
 import com.jamesdpeters.SequenceGame.game.exceptions.GameAlreadyStartedException;
+import com.jamesdpeters.SequenceGame.game.exceptions.GameMoveException;
 import com.jamesdpeters.SequenceGame.game.exceptions.GameNotFoundException;
 import com.jamesdpeters.SequenceGame.game.exceptions.GameNotFullException;
 import com.jamesdpeters.SequenceGame.player.Player;
-import io.micrometer.observation.annotation.ObservationKeyValue;
 import io.micrometer.observation.annotation.Observed;
-import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class GameService {
 
 	private final GameRepository gameRepository;
+	private final GameMetrics gameMetrics;
+
+	public GameService(GameRepository gameRepository) {
+		this(gameRepository, GameMetrics.noop());
+	}
+
+	@Autowired
+	GameService(GameRepository gameRepository, GameMetrics gameMetrics) {
+		this.gameRepository = gameRepository;
+		this.gameMetrics = gameMetrics;
+	}
 
 	/**
 	 * Creates a new game instance, initialises its default properties,
@@ -28,8 +38,15 @@ public class GameService {
 	 */
 	@Observed(name = "game.create-game")
 	public Game createGame(int maxPlayers) {
-		var game = new Game(maxPlayers);
-		return gameRepository.save(game);
+		try {
+			var game = new Game(maxPlayers);
+			var saved = gameRepository.save(game);
+			gameMetrics.recordGameCreated();
+			return saved;
+		} catch (RuntimeException exception) {
+			gameMetrics.recordOperationFailure("create-game", exception);
+			throw exception;
+		}
 	}
 
 
@@ -51,14 +68,20 @@ public class GameService {
 	 */
 	@Observed(name = "game.start-game")
 	public void startGame(@NonNull Game game) {
-		if (game.getStatus() != Game.Status.NOT_STARTED) {
-			throw new GameAlreadyStartedException(game.getUuid());
+		try {
+			if (game.getStatus() != Game.Status.NOT_STARTED) {
+				throw new GameAlreadyStartedException(game.getUuid());
+			}
+			if (game.getPlayers().isEmpty() || game.getPlayers().size() < 2) {
+				throw new GameNotFullException(game.getUuid());
+			}
+			game.initialise();
+			gameRepository.save(game);
+			gameMetrics.recordGameStarted(game.getPlayers().size());
+		} catch (RuntimeException exception) {
+			gameMetrics.recordOperationFailure("start-game", exception);
+			throw exception;
 		}
-		if (game.getPlayers().isEmpty() || game.getPlayers().size() < 2) {
-			throw new GameNotFullException(game.getUuid());
-		}
-		game.initialise();
-		gameRepository.save(game);
 	}
 
 	/**
@@ -67,6 +90,7 @@ public class GameService {
 	 * @param uuid the unique identifier of the game to retrieve; must not be null
 	 * @return the game associated with the specified UUID, or null if no such game exists
 	 */
+	@Observed(name = "game.get-game")
 	public Game getGame(@NonNull UUID uuid) {
 		var game = gameRepository.findByUuid(uuid);
 		if (game == null) {
@@ -103,30 +127,47 @@ public class GameService {
 	 * @throws GameAlreadyFullException if the game has already reached its maximum number of players
 	 */
 	@Observed(name = "game.join-game")
-	public Player joinGame(@ObservationKeyValue UUID gameUuid, String playerName) {
-		var game = gameRepository.findByUuid(gameUuid);
-		if (game == null) {
-			throw new GameNotFoundException(gameUuid);
-		}
-		if (game.getPlayers().size() >= game.getMaxPlayers()) {
-			throw new GameAlreadyFullException(gameUuid, game.getMaxPlayers());
-		}
+	public Player joinGame(UUID gameUuid, String playerName) {
+		try {
+			var game = gameRepository.findByUuid(gameUuid);
+			if (game == null) {
+				throw new GameNotFoundException(gameUuid);
+			}
+			if (game.getPlayers().size() >= game.getMaxPlayers()) {
+				throw new GameAlreadyFullException(gameUuid, game.getMaxPlayers());
+			}
 
-		var resolvedName = resolvePlayerName(game, playerName);
-		var player = new Player(UUID.randomUUID(), UUID.randomUUID(), resolvedName);
-		game.addPlayer(player);
-		gameRepository.save(game);
-		return player;
+			var resolvedName = resolvePlayerName(game, playerName);
+			var player = new Player(UUID.randomUUID(), UUID.randomUUID(), resolvedName);
+			game.addPlayer(player);
+			gameRepository.save(game);
+			gameMetrics.recordPlayerJoined();
+			return player;
+		} catch (RuntimeException exception) {
+			gameMetrics.recordOperationFailure("join-game", exception);
+			throw exception;
+		}
 	}
 
 	@Observed(name = "game.do-player-move")
 	public Game doPlayerMove(UUID gameUuid, UUID publicPlayerUuid, MoveAction moveAction) {
-		var game = gameRepository.findByUuid(gameUuid);
-		if (game == null) {
-			throw new GameNotFoundException(publicPlayerUuid);
+		try {
+			var game = gameRepository.findByUuid(gameUuid);
+			if (game == null) {
+				throw new GameNotFoundException(publicPlayerUuid);
+			}
+			game.doPlayerMoveAction(publicPlayerUuid, moveAction);
+			var saved = gameRepository.save(game);
+			gameMetrics.recordMoveSuccess(moveAction);
+			return saved;
+		} catch (GameMoveException exception) {
+			gameMetrics.recordMoveFailure(moveAction, exception);
+			throw exception;
+		} catch (RuntimeException exception) {
+			gameMetrics.recordMoveFailure(moveAction, exception);
+			gameMetrics.recordOperationFailure("do-player-move", exception);
+			throw exception;
 		}
-		game.doPlayerMoveAction(publicPlayerUuid, moveAction);
-		return gameRepository.save(game);
 	}
 
 	private static String resolvePlayerName(Game game, String playerName) {
@@ -136,6 +177,7 @@ public class GameService {
 		return "Player " + (game.getPlayers().size() + 1);
 	}
 
+	@Observed(name = "game.list-games")
 	public Collection<Game> getGames() {
 		return gameRepository.findAll();
 	}

@@ -4,6 +4,7 @@ import com.jamesdpeters.SequenceGame.game.persistence.mapper.GameToDomainMapper;
 import com.jamesdpeters.SequenceGame.game.persistence.mapper.GameToEntityMapper;
 import com.jamesdpeters.SequenceGame.game.persistence.repository.GameJpaRepository;
 import com.jamesdpeters.SequenceGame.player.Player;
+import io.micrometer.observation.annotation.Observed;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,7 @@ public class DbGameRepository implements GameRepository {
 
 	@Override
 	@Transactional
+	@Observed(name = "game.repository.save")
 	public Game save(Game game) {
 		var existing = gameJpaRepository.findById(game.getUuid()).orElse(null);
 		if (existing == null) {
@@ -38,6 +40,7 @@ public class DbGameRepository implements GameRepository {
 
 	@Override
 	@Transactional
+	@Observed(name = "game.repository.find-by-uuid")
 	public Game findByUuid(UUID uuid) {
 		var entity = gameJpaRepository.findById(uuid).orElse(null);
 		if (entity == null) {
@@ -48,6 +51,7 @@ public class DbGameRepository implements GameRepository {
 
 	@Override
 	@Transactional
+	@Observed(name = "game.repository.find-by-player")
 	public List<Game> findByPlayer(Player player) {
 		var entities = gameJpaRepository.findByPlayer(player);
 		return entities.stream().map(domainMapper::toDomain).toList();
@@ -55,6 +59,7 @@ public class DbGameRepository implements GameRepository {
 
 	@Override
 	@Transactional
+	@Observed(name = "game.repository.find-all")
 	public Collection<Game> findAll() {
 		var entities = gameJpaRepository.findAll();
 		return entities.stream().map(domainMapper::toDomain).toList();
