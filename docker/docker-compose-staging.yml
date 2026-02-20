@@ -25,7 +25,7 @@ services:
         condition: service_healthy
     environment:
       <<: *db-env
-      SPRING_PROFILES_ACTIVE: "prod,staging"
+      SPRING_PROFILES_ACTIVE: "staging"
 
   frontend:
     build:
